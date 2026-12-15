@@ -11,6 +11,9 @@ import { CoordinatorTasks } from "./CoordinatorTasks";
 const scope = vi.hoisted(() => ({ companyId: "company-a", userId: "user-a" }));
 const noop = vi.hoisted(() => vi.fn());
 
+vi.mock("@/context/ToastContext", () => ({
+  useToastActions: () => ({ pushToast: noop }),
+}));
 vi.mock("@/context/CompanyContext", () => ({
   useCompany: () => ({ selectedCompanyId: scope.companyId }),
 }));
