@@ -4,6 +4,7 @@ import type { RequestHandler } from 'express';
 import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { activityLog, companySkills, companySkillSources, projectSkillSources, projects, type Db } from '@paperclipai/db';
 import { textAsUuid } from '../database-id-filter.js';
+import { retrySkillBindingRead } from '../database-retry.js';
 import { authorizationService, projectReadSqlCondition, type AuthorizationActor } from './authorization.js';
 import { notFound } from '../errors.js';
 
@@ -23,9 +24,9 @@ export function skillAccessService(db: Db, actor = currentSkillActor()) {
         && actor.source !== 'local_implicit' && !actor.isInstanceAdmin);
   }
   async function projectIds(companyId: string, sourceId?: string) {
-    const bindings = await db.select({ sourceId: projectSkillSources.sourceId, projectId: projectSkillSources.projectId })
+    const bindings = await retrySkillBindingRead(async () => db.select({ sourceId: projectSkillSources.sourceId, projectId: projectSkillSources.projectId })
       .from(projectSkillSources).where(and(eq(projectSkillSources.companyId, companyId), isNotNull(projectSkillSources.sourceId),
-        ...(sourceId ? [eq(projectSkillSources.sourceId, sourceId)] : [])));
+        ...(sourceId ? [eq(projectSkillSources.sourceId, sourceId)] : []))));
     if (!actor) return bindings;
     const access = authorizationService(db);
     const ids = [...new Set(bindings.map(binding => binding.projectId))];

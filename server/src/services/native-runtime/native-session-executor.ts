@@ -140,6 +140,7 @@ import { bindAntigravityTransportRetirement, prepareAntigravityRunnerCredentials
 import { inferOpenAiCompatibleBiller, type AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
 import { createAgentIdentityRedactor } from "../agent-identity-redaction.js";
 import { redactNativeFailureError } from "./native-failure-redaction.js";
+import { databaseFailureDiagnostic } from "../../database-retry.js";
 import { parseCodexCliVersion } from "./codex-runtime-compatibility.js";
 import { createNativeToolTrace, type NativeToolTrace } from "./native-tool-trace.js";
 import { createNativeProviderFailureObservation, nativeAttemptProviderFailure, nativeProviderUsageLimitFromEvent } from "./native-provider-failure.js";
@@ -9681,6 +9682,7 @@ export function nativeSessionFailureDisposition(
       ? ("terminal_failure" as const)
       : ("retryable_failure" as const),
     failureCode: permanentFailure || permissionDeclined || sourceFailureCode === "native_governed_wait_settlement_pending"
+      || (exhausted && sourceFailureCode === "native_run_preparation_database_failed")
       ? sourceFailureCode!
       : exhausted
         ? ("native_session_retry_exhausted" as const)
@@ -9920,6 +9922,7 @@ function classifyNativeSessionFailure(
   | typeof RUNNER_REVISION_MISMATCH_CODE
   | WorkspaceStorageRetryCode
   | typeof WORKSPACE_PROVIDER_FAILED_CODE
+  | "native_run_preparation_database_failed"
   | "native_session_interrupted" {
   if (findNativePredecessorRetirementUnproven(error)) return NATIVE_PREDECESSOR_RETIREMENT_UNPROVEN_CODE;
   if (findNativeFailedBeforeProviderTurn(error)) return NATIVE_FAILED_BEFORE_PROVIDER_TURN_CODE;
@@ -10086,6 +10089,7 @@ function classifyNativeSessionFailure(
     return "local_runtime_api_listener_unavailable";
   }
   if (runnerIngressConnectionFailure(error)) return "runner_ingress_startup_failed";
+  if (databaseFailureDiagnostic(error)) return "native_run_preparation_database_failed";
   return "native_session_interrupted";
 }
 
@@ -14235,11 +14239,13 @@ async function executePaperclipNativeSessionAttempt(
       // A later error (a busy agent-directory checkpoint, say) can end an
       // attempt whose turn already failed with a typed usage limit. Keep that
       // limit as the run's failure so its hold, report filter and message hold.
+      const failureText = (sourceFailureCode === "native_run_preparation_database_failed"
+        ? databaseFailureDiagnostic(error) : null) ?? (error instanceof Error ? error.message : String(error));
       const attemptFailure = nativeAttemptProviderFailure({
         sourceFailureCode,
         errorFailure: providerFailureFromError(error),
         observedUsageLimit: providerFailureObservation.usageLimitFailure(),
-        errorMessage: error instanceof Error ? error.message : String(error),
+        errorMessage: failureText,
       });
       const providerFailure = attemptFailure.providerFailure;
       const startupFailureSignature = recoveryEvidence.recoveryMode === "bootstrap_retry" || remoteStartupRejection
@@ -14306,9 +14312,7 @@ async function executePaperclipNativeSessionAttempt(
       const { exhausted } = recoveryProjection;
       const integrityFailure =
         sourceFailureCode === "native_event_replay_conflict";
-      const originalMessage = redactOutputText(
-        error instanceof Error ? error.message : String(error),
-      ).slice(0, 2_000);
+      const originalMessage = redactOutputText(failureText).slice(0, 2_000);
       const message = nativeStartupFailureMessage(sourceFailureCode,
         redactOutputText(attemptFailure.message).slice(0, 2_000), providerFailure);
       // The stderr tail keeps the error that ended the attempt for diagnostics.

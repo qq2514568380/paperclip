@@ -61,3 +61,37 @@ export async function retryIdempotentDatabaseOperation<T>(run: () => Promise<T>)
     }
   }
 }
+
+/** One retry for a complete, read-only lookup. Preserve the original error if
+ * the transaction has already aborted and the retry only reports 25P02. */
+export async function retrySkillBindingRead<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (first) {
+    if (isEndedDbPoolError(first) || !(isTransientDbConnectionError(first)
+      || hasDbConnectionErrorCode(first, (code) => code === "57014" || code === "55P03" || code.startsWith("08")))) {
+      throw first;
+    }
+    try {
+      return await read();
+    } catch {
+      throw first;
+    }
+  }
+}
+
+/** Drizzle appends bound values to its error message. Use the statement
+ * separately and never serialize the driver error or the parameter array. */
+export function databaseFailureDiagnostic(error: unknown): string | null {
+  if (!(error instanceof Error) || !error.message.startsWith("Failed query:")) return null;
+  const query = (error as Error & { query?: unknown }).query;
+  const statement = (typeof query === "string" ? query : error.message.slice("Failed query:".length))
+    .split(/\nparams:/i, 1)[0]?.trim() ?? "";
+  const driver = error.cause;
+  if (!(driver instanceof Error)) return null;
+  const code = (driver as Error & { code?: unknown }).code;
+  if (typeof code !== "string" || !(/^[A-Z0-9]{5}$/.test(code) || transientDbConnectionCodes.has(code))) return null;
+  // PostgreSQL may quote an offending bound value in the first line.
+  const reason = driver.message.split(/[\r\n]/, 1)[0]?.replace(/"[^"]*"|'[^']*'/g, "[redacted]");
+  return `${code}: ${reason} — ${statement}`;
+}
